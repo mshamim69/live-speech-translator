@@ -33,7 +33,6 @@ benchmark_results/
 *.onnx
 *.pt
 *.pth
-models/
 
 # IDE / OS metadata
 .vscode/
