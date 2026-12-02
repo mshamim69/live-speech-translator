@@ -1,0 +1,6 @@
+# Python runtime dependencies for the application.
+requests>=2.31,<3
+silero-vad[onnx-cpu]>=6.3,<7
+
+# Silero imports torch and the app creates float tensors directly.
+torch>=2.2,<3
