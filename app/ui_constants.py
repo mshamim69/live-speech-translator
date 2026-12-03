@@ -32,20 +32,23 @@ CLOSE_ACTIVE_BG = "#b84056"
 BROWSE_BG = "#315f78"
 BROWSE_ACTIVE_BG = "#3d718a"
 
-DEFAULT_BROWSE_DIR = "/opt/live-captions/audio"
-DEFAULT_SETTINGS_DIR = "/opt/live-captions-git/config"
+APP_ROOT = "/opt/live-captions-git"
+BUILD_ROOT = "/opt/live-captions"
+
+DEFAULT_BROWSE_DIR = f"{BUILD_ROOT}/audio"
+DEFAULT_SETTINGS_DIR = f"{APP_ROOT}/config"
 USER_SETTINGS_DIR = os.path.join(
-    os.path.expanduser("~"), ".config", "live-captions"
+    os.path.expanduser("~"), ".config", "live-captions-git"
 )
 SETTINGS_DIR = os.getenv(
     "LIVE_CAPTIONS_CONFIG_DIR",
-    DEFAULT_SETTINGS_DIR if os.access("/opt/live-captions-git", os.W_OK) else USER_SETTINGS_DIR,
+    DEFAULT_SETTINGS_DIR if os.access(f"{APP_ROOT}", os.W_OK) else USER_SETTINGS_DIR,
 )
 SETTINGS_FILE = os.path.join(
     SETTINGS_DIR, "ui_settings.json"
 )
 RUNTIME_SETTINGS_FILE = os.path.join(SETTINGS_DIR, "runtime_settings.json")
-MODEL_ROOT = "/opt/live-captions/whisper.cpp/models"
+MODEL_ROOT = f"{BUILD_ROOT}/whisper.cpp/models"
 MODEL_FILES = {
     "medium": f"{MODEL_ROOT}/ggml-medium-q8_0.bin",
     "large-v2": f"{MODEL_ROOT}/ggml-large-v2-q5_0.bin",
@@ -53,24 +56,24 @@ MODEL_FILES = {
 }
 OPENVINO_SERVER = os.getenv(
     "WHISPER_SERVER",
-    "/opt/live-captions/whisper-build-openvino-lto-blas-opt/bin/whisper-server",
+    f"{BUILD_ROOT}/whisper.cpp/whisper-build-gpu/bin/whisper-server",
 )
 GPU_SERVER = OPENVINO_SERVER
 CPU_SERVER = os.getenv(
     "WHISPER_CPU_FALLBACK_SERVER",
-    "/opt/live-captions/whisper.cpp/build-optimized/bin/whisper-server",
+    f"{BUILD_ROOT}/whisper.cpp/whisper-build-cpu/bin/whisper-server",
 )
 
 DEFAULT_SETTINGS = {
     "whisper_model": "large-v3",
     "vad_enabled": True,
-    "silero_threshold": 0.55,
-    "silero_neg_threshold": 0.40,
+    "silero_threshold": 0.35,
+    "silero_neg_threshold": 0.20,
     "whisper_beam_size": 1,
     "whisper_best_of": 1,
     "region_max_seconds": 30,
     "blank_retry_enabled": False,
-    "batch_fallback_enabled": True,
+    "batch_fallback_enabled": False,
     "audio_queue_size": AUDIO_QUEUE_SIZE,
     "whisper_suppress_nst": False,
     "whisper_flash_attention": True,

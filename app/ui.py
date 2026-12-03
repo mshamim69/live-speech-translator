@@ -803,6 +803,8 @@ class TranslatorApp:
                 "disabled",
             )
 
+            self._completion_handled = False
+
             self.translation_process = (
                 self.ctx.Process(
                     target=translation_worker,
@@ -959,12 +961,20 @@ class TranslatorApp:
             detail,
         )
         self.shutdown_started = time.monotonic()
-        if reason == "stop" and self.translation_ready_received:
+        if reason == "complete":
+            # EOF was processed and the translation worker sent its terminal result.
+            # Allow time for both workers to exit naturally.
+            self.shutdown_phase = "waiting_for_exit"
+            phase_timeout = 15.0
+
+        elif reason == "stop" and self.translation_ready_received:
             self.shutdown_phase = "capture_finalizing"
             phase_timeout = 120.0
+
         elif reason == "stop":
             self.shutdown_phase = "waiting_for_ready"
             phase_timeout = 30.0
+
         else:
             self.shutdown_phase = "cancelling"
             phase_timeout = 5.0
@@ -978,8 +988,14 @@ class TranslatorApp:
         ):
             self.cancel_event.set()
 
+        if reason in {"stop", "complete"}:
+            status_text = "Finalizing..."
+        else:
+            status_text = "Stopping..."
+
         self.controls(
-            "Finalizing..." if reason == "stop" else "Stopping...",
+            status_text,
+            "disabled",
             "disabled",
             "disabled",
         )
@@ -1173,20 +1189,50 @@ class TranslatorApp:
         self.server_pgid = None
 
         if reason == "cancelled":
-            self.controls("Stopped", "normal", "disabled", "disabled")
-            self.set_text(detail or "Stopped before translation became ready")
+            self.controls(
+                "Stopped",
+                "normal",
+                "disabled",
+                "disabled",
+            )
+            self.set_text(
+                detail or "Stopped before translation became ready"
+            )
+
         elif reason == "stop":
-            self.controls("Stopped", "normal", "disabled", "disabled")
+            self.controls(
+                "Stopped",
+                "normal",
+                "disabled",
+                "disabled",
+            )
+
+        elif reason == "complete":
+            if self.input_mode.get() == "file":
+                completed_status = "Audio Completed"
+            else:
+                completed_status = "Session Completed"
+
+            self.controls(
+                completed_status,
+                "normal",
+                "disabled",
+                "disabled",
+            )
+
         elif self.input_mode.get() == "file":
             self.controls(
                 "Audio Completed",
                 "normal",
                 "disabled",
+                "disabled",
             )
+
         else:
             self.controls(
                 "Ready",
                 "normal",
+                "disabled",
                 "disabled",
             )
 
@@ -1195,8 +1241,25 @@ class TranslatorApp:
                 "Error: "
                 f"{detail or 'unknown error'}"
             )
+
         elif reason == "close":
             self.root.destroy()
+
+        elif reason in {"complete", "stop"}:
+            if self.summary_payload is not None:
+                log_info(
+                    "UI",
+                    "opening completed session summary automatically",
+                )
+                self.root.after(
+                    100,
+                    self.open_summary,
+                )
+            else:
+                log_info(
+                    "UI",
+                    "session completed without a summary payload",
+                )
 
     # -------------------------------------------------------------------------
     # Control queue and worker monitoring
@@ -1234,6 +1297,35 @@ class TranslatorApp:
         except (EOFError, OSError):
             pass
 
+    def _handle_worker_completion(self) -> None:
+        """Finalize a normally completed worker session without manual Stop."""
+
+        if getattr(self, "_completion_handled", False):
+            log_debug(
+                "UI",
+                "duplicate worker completion notification ignored",
+            )
+            return
+
+        self._completion_handled = True
+
+        # The translation worker sends the terminal pipe payload before placing
+        # the completion notification on control_q. Read it immediately when
+        # available. shutdown_step() will continue checking if pipe delivery is
+        # still in progress.
+        self.drain_terminal_result()
+
+        log_info(
+            "UI",
+            "normal worker completion received; beginning graceful cleanup",
+        )
+
+        # Do not set cancel_event. The translation worker completed normally and
+        # the capture worker should already have delivered EOF and exited.
+        self.begin_shutdown(
+            "complete",
+            cancel=False,
+        )
 
     def handle_control_message(self, message: Any) -> None:
         if not isinstance(message, tuple) or not message:
@@ -1279,6 +1371,13 @@ class TranslatorApp:
             if isinstance(data, str):
                 self.status.configure(text=data)
                 log_warning("UI", data)
+        elif kind == "complete":
+            log_info(
+                "UI",
+                "worker completion received; finalizing session automatically",
+            )
+
+            self._handle_worker_completion()
         elif kind == "error":
             self.begin_shutdown("error", str(data) if data is not None else "unknown error")
 

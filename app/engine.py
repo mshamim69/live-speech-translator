@@ -48,22 +48,23 @@ import threading
 
 from app.engine_constants import (
     APP_ROOT,
+    BUILD_ROOT,
     AUDIO_FILE,
     AUDIO_QUEUE_SIZE,
     DEFAULT_MODEL,
     OLLAMA_BASE_URL,
     OLLAMA_MODEL,
     SUMMARY_PROMPT,
-    WHISPER_BUILD_ROOT,
     WHISPER_HOST,
     WHISPER_PORT,
+    WHISPER_GPU_BUILD_DIR,
+    WHISPER_CPU_BUILD_DIR,
 )
 
-WHISPER_ROOT = f"{APP_ROOT}/whisper.cpp"
-WHISPER_SERVER = os.getenv("WHISPER_SERVER", f"{WHISPER_BUILD_ROOT}/bin/whisper-server")
+WHISPER_CPP_ROOT = f"{BUILD_ROOT}/whisper.cpp"
 WHISPER_MODEL = os.getenv(
     "WHISPER_MODEL",
-    f"{WHISPER_ROOT}/models/{DEFAULT_MODEL}",
+    f"{WHISPER_CPP_ROOT}/models/{DEFAULT_MODEL}",
 )
 WHISPER_BASE_URL = f"http://{WHISPER_HOST}:{WHISPER_PORT}"
 WHISPER_INFERENCE_URL = f"{WHISPER_BASE_URL}/inference"
@@ -248,7 +249,7 @@ def validate_configuration() -> None:
     log_info(
         "CONFIG",
         f"validated input={INPUT_MODE} model={WHISPER_MODEL!r} "
-        f"server={WHISPER_SERVER!r} gpu={int(GPU_ENABLED)} "
+        f"gpu={int(GPU_ENABLED)} "
         f"vad={int(VAD_ENABLED)} beam={WHISPER_BEAM_SIZE} "
         f"best_of={WHISPER_BEST_OF} region_max={REGION_MAX_SECONDS}s "
         f"audio_queue={AUDIO_QUEUE_SIZE}",
@@ -1417,8 +1418,12 @@ def process_continuous_microphone(
                 if auto_stop_requested:
                     log_info(
                         "MICROPHONE",
-                        "automatic stop requested after prolonged silence",
+                        "automatic graceful stop requested after prolonged silence",
                     )
+
+                    # Use the same graceful-stop state as the UI Stop button. Do not set
+                    # cancel_event because cancellation suppresses EOF and summary creation.
+                    stop_event.set()
                     break
 
         if reader_error:
@@ -1680,7 +1685,23 @@ def capture_worker(
     if cancel_event.is_set():
         return
     if stop_event.is_set():
-        cancel_event.set()
+        log_info(
+            "CAPTURE",
+            "graceful stop requested before capture started; delivering empty EOF",
+        )
+
+        if not deliver_eof(
+            eof_send_conn,
+            cancel_event,
+            translation_alive_event,
+            0,
+        ):
+            log_warning(
+                "CAPTURE",
+                "could not deliver pre-capture EOF because translation "
+                "worker is no longer available",
+            )
+
         return
     if INPUT_MODE == "file":
         pcm, samples = load_pcm_wav(AUDIO_FILE)
@@ -1721,6 +1742,15 @@ def start_server(
     language_code: str,
 ) -> subprocess.Popen[Any]:
     server: subprocess.Popen[Any] | None = None
+
+    WHISPER_BUILD_DIR = ""
+    if GPU_ENABLED:
+        WHISPER_BUILD_DIR = WHISPER_GPU_BUILD_DIR
+    else:
+        WHISPER_BUILD_DIR = WHISPER_CPU_BUILD_DIR
+
+    WHISPER_SERVER = f"{WHISPER_BUILD_DIR}/bin/whisper-server"
+
     try:
         required = [(WHISPER_SERVER, "server"), (WHISPER_MODEL, "model")]
         if INPUT_MODE == "file":
@@ -1732,7 +1762,7 @@ def start_server(
             raise RuntimeError(f"Port {WHISPER_PORT} already has a server")
 
         env = os.environ.copy()
-        openvino_libs = f"{WHISPER_ROOT}/.venv-openvino-convert/lib/python3.14/site-packages/openvino/libs"
+        openvino_libs = f"{WHISPER_CPP_ROOT}/.venv-openvino-convert/lib/python3.14/site-packages/openvino/libs"
         library_paths = [os.path.dirname(WHISPER_SERVER)]
         if GPU_ENABLED:
             library_paths.append(openvino_libs)
@@ -1751,8 +1781,8 @@ def start_server(
             "-bs", str(WHISPER_BEAM_SIZE),
             "-bo", str(WHISPER_BEST_OF),
             "-mc", "0",
-            "-et", "2.0",
-            "-nt",
+            "-et", "2.6",
+            #"-nt", # Affects transcription (at chunk boundary) in whisper decoder
         ]
         if GPU_ENABLED:
             command.extend(["-oved", "GPU"])
@@ -1769,7 +1799,7 @@ def start_server(
 
         server = subprocess.Popen(
             command,
-            cwd=WHISPER_ROOT,
+            cwd=WHISPER_BUILD_DIR,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -2299,6 +2329,34 @@ def translation_worker(
                 }
                 try:
                     terminal_send_conn.send(terminal_payload)
+
+                    # Notify the UI immediately that normal worker finalization completed.
+                    #
+                    # The terminal pipe remains the authoritative delivery mechanism for the
+                    # complete payload. This control message wakes the UI and tells it to run
+                    # its normal completion handling without requiring a Stop-button click.
+                    if not put_control(
+                        control_q,
+                        (
+                            "complete",
+                            {
+                                "protocol": 1,
+                                "kind": "complete",
+                                "caption": caption_text,
+                                "has_summary": summary_payload is not None,
+                            },
+                        ),
+                    ):
+                        raise RuntimeError(
+                            "Terminal result was delivered, but the UI completion "
+                            "notification could not be queued"
+                        )
+
+                    log_info(
+                        "PROCESS",
+                        "translation completed; terminal result delivered and "
+                        "UI completion notification queued",
+                    )
                 except (BrokenPipeError, EOFError, OSError) as exc:
                     failed = True
                     message = f"Terminal result delivery failed: {exc}"
